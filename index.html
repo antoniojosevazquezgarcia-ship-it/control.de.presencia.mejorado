@@ -21,9 +21,17 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js')
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
             .then((reg) => {
               console.log('Service Worker registrado con éxito:', reg.scope);
+              reg.update();
+              
+              // Comprobar actualizaciones también al volver a la pestaña/app
+              document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                  reg.update();
+                }
+              });
               
               // Comprobar si hay actualizaciones
               reg.onupdatefound = () => {
