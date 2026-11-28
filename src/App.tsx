@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   obtenerConfiguracion, 
   enviarFichaje, 
-  obtenerCodigoPostal, 
+  obtenerUbicacionDetallada, 
   obtenerRegistros, 
   añadirConfiguracion, 
   eliminarRegistro, 
@@ -12,6 +12,26 @@ import {
   archivarDatosAntiguos
 } from './api';
 import type { Usuario, Tarea } from './api';
+import {
+  formatearFechaES,
+  convertToISODate,
+  convertToESDate,
+  convertTimeToMinutes,
+  normalizeTimeForInput,
+  formatDuration,
+  getLocalDateISO,
+  getPresetRange,
+} from './utils/dateUtils';
+import { formatCoordsShort, formatGPSObs } from './utils/location';
+import { LocationBadge } from './components/LocationBadge';
+import {
+  ModalEditarIndividual,
+  ModalEditarTramo,
+  ModalFichajeManual,
+  type EditIndividualState,
+  type EditTramoState,
+  type ManualFormState,
+} from './components/EditModals';
 import { 
   Clock, 
   Calendar, 
@@ -22,17 +42,16 @@ import {
   Edit, 
   LogOut, 
   Printer, 
-  MapPin, 
   AlertTriangle, 
   CalendarDays, 
   User, 
-  FolderPlus,
   RefreshCw, 
   FolderOpen,
   CheckCircle2,
   Archive,
   Zap,
-  RotateCcw
+  RotateCcw,
+  SlidersHorizontal
 } from 'lucide-react';
 
 function App() {
@@ -92,40 +111,43 @@ function App() {
     accion: string;
     hora: string;
     usuario: string;
-    cp?: string;
+    ubicacion?: string;
     estado: 'guardando' | 'completado' | 'error';
   } | null>(null);
   const toastTimeoutRef = useRef<any>(null);
   
-  // Estados de Históricos, Edición e Impresión
+  // Estados de Históricos, Auditoría, Edición e Impresión
   const [incluirHistorico, setIncluirHistorico] = useState(false);
+  const [filtroEstadoDiario, setFiltroEstadoDiario] = useState<'todos' | 'incompletos' | 'completos'>('todos');
   const [fechaCorteArchivo, setFechaCorteArchivo] = useState('');
   
   // Modales
   const [modalSalirOpen, setModalSalirOpen] = useState(false);
-  const [editando, setEditando] = useState<any>(null);
+  const [editando, setEditando] = useState<EditIndividualState | null>(null);
+  const [editandoTramo, setEditandoTramo] = useState<EditTramoState | null>(null);
   const [editandoConfig, setEditandoConfig] = useState<{ tipo: string; id: string; nombre: string } | null>(null);
 
-  
-  // Modal de Fichaje Manual y Resolución de Huérfanos
-  const [modalManualOpen, setModalManualOpen] = useState(false);
-  const [formManualUser, setFormManualUser] = useState('');
-  const [formManualTask, setFormManualTask] = useState('');
-  const [formManualDate, setFormManualDate] = useState('');
-  const [formManualTime, setFormManualTime] = useState('');
-  const [formManualAction, setFormManualAction] = useState('Entrada');
-  const [formManualIsResolution, setFormManualIsResolution] = useState(false);
+  // Modal de Fichaje Manual (Jornada completa o Marcaje individual) y Resolución de Huérfanos
+  const [manualForm, setManualForm] = useState<ManualFormState>({
+    open: false,
+    modo: 'tramo',
+    isResolution: false,
+    userId: '',
+    taskId: '',
+    fechaISO: getLocalDateISO(),
+    hora: '',
+    horaEntrada: '08:00',
+    horaSalida: '16:00',
+    accion: 'Entrada',
+    observaciones: 'Manual',
+  });
 
   // Reloj en tiempo real
   const [horaActualLocal, setHoraActualLocal] = useState('');
   const [fechaActualLocal, setFechaActualLocal] = useState('');
 
-  const [filtroDesde, setFiltroDesde] = useState(() => {
-    const hoy = new Date();
-    const lunes = new Date(hoy.setDate(hoy.getDate() - (hoy.getDay() === 0 ? 6 : hoy.getDay() - 1)));
-    return lunes.toISOString().split('T')[0];
-  });
-  const [filtroHasta, setFiltroHasta] = useState(() => new Date().toISOString().split('T')[0]);
+  const [filtroDesde, setFiltroDesde] = useState(() => getPresetRange('semana').desde);
+  const [filtroHasta, setFiltroHasta] = useState(() => getPresetRange('semana').hasta);
 
   // Sincronizar persistencia con localStorage
   useEffect(() => { localStorage.setItem('cp_usuarioId', usuarioId); }, [usuarioId]);
@@ -145,53 +167,6 @@ function App() {
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
   }, []);
-
-  const formatearFechaES = (fechaISO: string) => {
-    if (!fechaISO) return '';
-    const partes = fechaISO.split('-');
-    return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : fechaISO;
-  };
-
-  const convertToISODate = (fechaES: string) => {
-    if (!fechaES) return '';
-    const partes = fechaES.split('/');
-    if (partes.length === 3) {
-      return `${partes[2]}-${partes[1].padStart(2, '0')}-${partes[0].padStart(2, '0')}`;
-    }
-    return fechaES;
-  };
-
-  const convertToESDate = (fechaISO: string) => {
-    if (!fechaISO) return '';
-    const partes = fechaISO.split('-');
-    if (partes.length === 3) {
-      return `${partes[2]}/${partes[1]}/${partes[0]}`;
-    }
-    return fechaISO;
-  };
-
-  const convertTimeToMinutes = (timeStr: string) => {
-    if (!timeStr) return 0;
-    const parts = timeStr.split(':').map(Number);
-    if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-      return parts[0] * 60 + parts[1];
-    }
-    return 0;
-  };
-
-  const formatGPSObs = (eObs: string, sObs: string) => {
-    if (!eObs && !sObs) return 'S/N';
-    const noGPSKeywords = ['Manual', 'Resolución Huérfano', 'Sin GPS', 'Resolución', 'Resolución Huérfanos'];
-    const isEReal = eObs && !noGPSKeywords.includes(eObs);
-    const isSReal = sObs && !noGPSKeywords.includes(sObs);
-    
-    if (isEReal && !isSReal) return eObs;
-    if (!isEReal && isSReal) return sObs;
-    if (isEReal && isSReal) {
-      return eObs === sObs ? eObs : `${eObs} | ${sObs}`;
-    }
-    return eObs || sObs || 'S/N';
-  };
 
   // Sincronización en segundo plano al montar la aplicación
   useEffect(() => {
@@ -368,34 +343,38 @@ function App() {
           return updated;
         });
 
-        setToastFichaje(prev => prev ? { ...prev, estado: 'completado', cp: obs } : null);
+        setToastFichaje(prev => prev ? { ...prev, estado: 'completado', ubicacion: obs } : null);
         toastTimeoutRef.current = setTimeout(() => {
           setToastFichaje(null);
-        }, 3800);
+        }, 4200);
       } catch (err) {
         console.error("Error enviando fichaje:", err);
-        setToastFichaje(prev => prev ? { ...prev, estado: 'completado', cp: 'Guardado local' } : null);
+        setToastFichaje(prev => prev ? { ...prev, estado: 'completado', ubicacion: 'Guardado local' } : null);
         toastTimeoutRef.current = setTimeout(() => {
           setToastFichaje(null);
         }, 3800);
       }
     };
 
-    // Intentar geolocalización rápida con caché de hasta 1 minuto
+    // Intentar geolocalización precisa (Calle + Nº + Localidad + CP) con respaldo en coordenadas exactas
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
           try {
-            const cp = await obtenerCodigoPostal(pos.coords.latitude, pos.coords.longitude);
-            await finalizarEnvio(pos.coords.latitude, pos.coords.longitude, cp);
+            const ubicacion = await obtenerUbicacionDetallada(pos.coords.latitude, pos.coords.longitude);
+            await finalizarEnvio(pos.coords.latitude, pos.coords.longitude, ubicacion);
           } catch {
-            await finalizarEnvio(pos.coords.latitude, pos.coords.longitude, 'S/N');
+            await finalizarEnvio(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              formatCoordsShort(pos.coords.latitude, pos.coords.longitude)
+            );
           }
         },
         async () => {
           await finalizarEnvio(0, 0, 'Sin GPS');
         },
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 }
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
       );
     } else {
       await finalizarEnvio(0, 0, 'Sin GPS');
@@ -406,23 +385,34 @@ function App() {
   const handleBorrarIndividual = async (fecha: string, hora: string, accion: 'Entrada' | 'Salida', uId: string, tId: string, uNombre: string) => {
     if (!window.confirm(`¿Seguro que quieres borrar el marcaje de ${accion.toUpperCase()} de las ${hora} para ${uNombre}?`)) return;
     
+    const fechaISO = convertToISODate(fecha);
+    const horaMin = convertTimeToMinutes(hora);
+
     setRegistrosBrutos(prev => {
-      const updated = prev.filter(r => !(
-        String(r[8]) === String(uId) && 
-        String(r[0]) === String(fecha) && 
-        String(r[1]) === String(hora) &&
-        String(r[3]) === String(accion)
-      ));
+      let eliminado = false;
+      const updated = prev.filter(r => {
+        if (
+          !eliminado &&
+          String(r[8]) === String(uId) && 
+          convertToISODate(String(r[0])) === fechaISO && 
+          convertTimeToMinutes(String(r[1])) === horaMin &&
+          String(r[3]) === String(accion)
+        ) {
+          eliminado = true;
+          return false;
+        }
+        return true;
+      });
       localStorage.setItem('cp_cache_registros', JSON.stringify(updated));
       return updated;
     });
     
-    setMensaje({ texto: 'Marcaje eliminado de la vista local.', tipo: 'exito' });
+    setMensaje({ texto: 'Marcaje eliminado con éxito.', tipo: 'exito' });
     setTimeout(() => setMensaje(null), 2500);
 
     try { 
-      await eliminarRegistro(fecha, hora, "", uId, tId); 
-      refrescarDatos();
+      await eliminarRegistro(fecha, hora, "", uId, tId, accion); 
+      setTimeout(() => refrescarDatos(), 1200);
     } catch (e) { 
       refrescarDatos(); 
     }
@@ -432,39 +422,68 @@ function App() {
   const handleBorrarTramoCompleto = async (fecha: string, hEntrada: string, hSalida: string, uId: string, tId: string, uNombre: string) => {
     if (!window.confirm(`¿Seguro que quieres borrar el tramo COMPLETO de ${uNombre} (${hEntrada} a ${hSalida})? Se eliminarán ambas marcas en la base de datos.`)) return;
 
+    const fechaISO = convertToISODate(fecha);
+    const minE = convertTimeToMinutes(hEntrada);
+    const minS = convertTimeToMinutes(hSalida);
+
     setRegistrosBrutos(prev => {
       const updated = prev.filter(r => !(
         String(r[8]) === String(uId) && 
-        String(r[0]) === String(fecha) && 
-        (String(r[1]) === String(hEntrada) || String(r[1]) === String(hSalida))
+        convertToISODate(String(r[0])) === fechaISO && 
+        (convertTimeToMinutes(String(r[1])) === minE || convertTimeToMinutes(String(r[1])) === minS)
       ));
       localStorage.setItem('cp_cache_registros', JSON.stringify(updated));
       return updated;
     });
 
-    setMensaje({ texto: 'Tramo de jornada eliminado localmente.', tipo: 'exito' });
+    setMensaje({ texto: 'Jornada eliminada con éxito.', tipo: 'exito' });
     setTimeout(() => setMensaje(null), 2500);
 
     try { 
       await eliminarRegistro(fecha, hEntrada, hSalida, uId, tId);
-      refrescarDatos();
+      setTimeout(() => refrescarDatos(), 1200);
     } catch (e) { 
       refrescarDatos(); 
     }
   };
 
+  // Guardar edición de marcaje individual (incluyendo cambio de fecha y nota)
   const handleGuardarEdicion = async () => {
     if (!editando) return;
+    if (!editando.nuevaFechaISO || !editando.nuevaHora) {
+      alert("Indica una fecha y hora válidas.");
+      return;
+    }
     const t = tareas.find((task: Tarea) => task.id === editando.nuevaTareaId);
     const u = usuarios.find((user: Usuario) => user.id === editando.usuarioId);
+    const fechaOrigISO = convertToISODate(editando.fechaOriginal);
+    const fechaCambio = editando.nuevaFechaISO !== fechaOrigISO;
+    const nuevaFechaES = fechaCambio ? convertToESDate(editando.nuevaFechaISO) : editando.fechaOriginal;
+    const horaOrigMin = convertTimeToMinutes(editando.horaOriginal);
 
     setRegistrosBrutos(prev => {
+      let actualizado = false;
       const updated = prev.map(r => {
-        if (String(r[8]) === String(editando.usuarioId) && 
-            String(r[0]) === String(editando.fecha) && 
-            String(r[1]) === String(editando.horaOriginal) &&
-            String(r[3]) === String(editando.accionOriginal)) {
-          return [editando.fecha, editando.nuevaHora, u?.nombre || r[2], editando.nuevaAccion, t?.nombre || r[4], r[5], r[6], r[7], editando.usuarioId, editando.nuevaTareaId];
+        if (
+          !actualizado &&
+          String(r[8]) === String(editando.usuarioId) && 
+          convertToISODate(String(r[0])) === fechaOrigISO && 
+          convertTimeToMinutes(String(r[1])) === horaOrigMin &&
+          String(r[3]) === String(editando.accionOriginal)
+        ) {
+          actualizado = true;
+          return [
+            nuevaFechaES,
+            editando.nuevaHora,
+            u?.nombre || r[2],
+            editando.nuevaAccion,
+            t?.nombre || r[4],
+            r[5],
+            r[6],
+            editando.nuevasObservaciones.trim() || r[7],
+            editando.usuarioId,
+            editando.nuevaTareaId
+          ];
         }
         return r;
       });
@@ -472,98 +491,238 @@ function App() {
       return updated;
     });
 
-    setMensaje({ texto: '¡Fichaje actualizado con éxito!', tipo: 'exito' });
-    const copiaEditando = { ...editando };
+    setMensaje({ texto: '¡Marcaje actualizado con éxito!', tipo: 'exito' });
+    const copia = { ...editando };
     setEditando(null);
     setTimeout(() => setMensaje(null), 3000);
 
     try {
       await actualizarRegistro({
-        usuarioId: copiaEditando.usuarioId, fecha: copiaEditando.fecha, horaOriginal: copiaEditando.horaOriginal,
-        accionOriginal: copiaEditando.accionOriginal, nuevaHora: copiaEditando.nuevaHora, nuevaAccion: copiaEditando.nuevaAccion,
-        nuevaTareaId: copiaEditando.nuevaTareaId, nuevaTareaNombre: t?.nombre || ''
+        usuarioId: copia.usuarioId,
+        fecha: copia.fechaOriginal,
+        nuevaFecha: fechaCambio ? nuevaFechaES : undefined,
+        horaOriginal: copia.horaOriginal,
+        accionOriginal: copia.accionOriginal,
+        nuevaHora: copia.nuevaHora,
+        nuevaAccion: copia.nuevaAccion,
+        nuevaTareaId: copia.nuevaTareaId,
+        nuevaTareaNombre: t?.nombre || '',
+        nuevasObservaciones: copia.nuevasObservaciones !== copia.observacionesOriginal
+          ? copia.nuevasObservaciones.trim()
+          : undefined,
       });
-      refrescarDatos();
+      setTimeout(() => refrescarDatos(), 1200);
     } catch (e) { 
       refrescarDatos(); 
     }
   };
 
-  // Abrir modal de fichaje manual para resolver un registro huérfano
-  const abrirResolucionHuerfano = (huerfano: any, accionFaltante: 'Entrada' | 'Salida') => {
-    setFormManualUser(huerfano.userId);
-    setFormManualTask(huerfano.taskId);
-    setFormManualDate(convertToISODate(huerfano.fechaOriginal));
-    setFormManualAction(accionFaltante);
-    
-    if (accionFaltante === 'Salida' && huerfano.hora) {
-      const [h, m] = huerfano.hora.split(':').map(Number);
-      const salidaH = (h + 8) % 24;
-      setFormManualTime(`${salidaH.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`);
-    } else {
-      setFormManualTime('');
-    }
-    
-    setFormManualIsResolution(true);
-    setModalManualOpen(true);
-  };
-
-  // Abrir fichaje manual en limpio
-  const abrirFichajeManualNuevo = () => {
-    setFormManualUser(usuarioDiarioId !== 'TODOS' ? usuarioDiarioId : (usuarioId || ''));
-    setFormManualTask(tareaDiarioId !== 'TODOS' ? tareaDiarioId : (tareaId || ''));
-    setFormManualDate(new Date().toISOString().split('T')[0]);
-    setFormManualTime(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }));
-    setFormManualAction('Entrada');
-    setFormManualIsResolution(false);
-    setModalManualOpen(true);
-  };
-
-  // Guardar fichaje manual o resolución de huérfano
-  const handleGuardarManual = async () => {
-    if (!formManualUser || !formManualTask || !formManualDate || !formManualTime || !formManualAction) {
-      alert("Por favor, rellena todos los campos.");
+  // Guardar edición integral de una jornada completa (Entrada + Salida + Fecha + Centro)
+  const handleGuardarEdicionTramo = async () => {
+    if (!editandoTramo) return;
+    const minE = convertTimeToMinutes(editandoTramo.nuevaHoraEntrada);
+    const minS = convertTimeToMinutes(editandoTramo.nuevaHoraSalida);
+    if (!editandoTramo.nuevaFechaISO || !editandoTramo.nuevaHoraEntrada || !editandoTramo.nuevaHoraSalida || minS <= minE) {
+      alert("Revisa la fecha y asegúrate de que la hora de salida sea posterior a la entrada.");
       return;
     }
-    
-    const user = usuarios.find(u => u.id === formManualUser);
-    const task = tareas.find(t => t.id === formManualTask);
-    const fechaES = convertToESDate(formManualDate);
-    
-    setModalManualOpen(false);
-    setMensaje({ texto: 'Guardando fichaje manual...', tipo: 'info' });
-    
-    // Inserción optimista
-    const nuevoReg = [
-      fechaES, formManualTime, user?.nombre || '', formManualAction, task?.nombre || '',
-      '0', '0', 'Manual', formManualUser, formManualTask
-    ];
+
+    const t = tareas.find((task: Tarea) => task.id === editandoTramo.nuevaTareaId);
+    const u = usuarios.find((user: Usuario) => user.id === editandoTramo.usuarioId);
+    const fechaOrigISO = convertToISODate(editandoTramo.fechaOriginal);
+    const fechaCambio = editandoTramo.nuevaFechaISO !== fechaOrigISO;
+    const nuevaFechaES = fechaCambio ? convertToESDate(editandoTramo.nuevaFechaISO) : editandoTramo.fechaOriginal;
+    const inicioOrigMin = convertTimeToMinutes(editandoTramo.inicioOriginal);
+    const finOrigMin = convertTimeToMinutes(editandoTramo.finOriginal);
+
     setRegistrosBrutos(prev => {
-      const updated = [...prev, nuevoReg];
+      let editadaE = false;
+      let editadaS = false;
+      const updated = prev.map(r => {
+        if (String(r[8]) === String(editandoTramo.usuarioId) && convertToISODate(String(r[0])) === fechaOrigISO) {
+          if (!editadaE && String(r[3]) === 'Entrada' && convertTimeToMinutes(String(r[1])) === inicioOrigMin) {
+            editadaE = true;
+            return [nuevaFechaES, editandoTramo.nuevaHoraEntrada, u?.nombre || r[2], 'Entrada', t?.nombre || r[4], r[5], r[6], r[7], editandoTramo.usuarioId, editandoTramo.nuevaTareaId];
+          }
+          if (!editadaS && String(r[3]) === 'Salida' && convertTimeToMinutes(String(r[1])) === finOrigMin) {
+            editadaS = true;
+            return [nuevaFechaES, editandoTramo.nuevaHoraSalida, u?.nombre || r[2], 'Salida', t?.nombre || r[4], r[5], r[6], r[7], editandoTramo.usuarioId, editandoTramo.nuevaTareaId];
+          }
+        }
+        return r;
+      });
       localStorage.setItem('cp_cache_registros', JSON.stringify(updated));
       return updated;
     });
 
+    const copia = { ...editandoTramo };
+    setEditandoTramo(null);
+    setMensaje({ texto: '¡Jornada actualizada con éxito!', tipo: 'exito' });
+    setTimeout(() => setMensaje(null), 3000);
+
     try {
-      await enviarFichaje({
-        tipoAccion: "fichaje",
-        fecha: fechaES,
-        hora: formManualTime,
-        usuarioId: formManualUser,
-        usuarioNombre: user?.nombre,
-        accion: formManualAction,
-        tareaId: formManualTask,
-        tareaNombre: task?.nombre,
-        latitud: 0,
-        longitud: 0,
-        observaciones: 'Manual'
+      await actualizarRegistro({
+        usuarioId: copia.usuarioId,
+        fecha: copia.fechaOriginal,
+        nuevaFecha: fechaCambio ? nuevaFechaES : undefined,
+        horaOriginal: copia.inicioOriginal,
+        accionOriginal: 'Entrada',
+        nuevaHora: copia.nuevaHoraEntrada,
+        nuevaAccion: 'Entrada',
+        nuevaTareaId: copia.nuevaTareaId,
+        nuevaTareaNombre: t?.nombre || '',
       });
-      setMensaje({ texto: '¡Fichaje manual guardado con éxito!', tipo: 'exito' });
-      setTimeout(() => setMensaje(null), 3000);
-      refrescarDatos();
+      await actualizarRegistro({
+        usuarioId: copia.usuarioId,
+        fecha: copia.fechaOriginal,
+        nuevaFecha: fechaCambio ? nuevaFechaES : undefined,
+        horaOriginal: copia.finOriginal,
+        accionOriginal: 'Salida',
+        nuevaHora: copia.nuevaHoraSalida,
+        nuevaAccion: 'Salida',
+        nuevaTareaId: copia.nuevaTareaId,
+        nuevaTareaNombre: t?.nombre || '',
+      });
+      setTimeout(() => refrescarDatos(), 1400);
     } catch (e) {
-      console.error(e);
       refrescarDatos();
+    }
+  };
+
+  // Abrir modal de fichaje manual para resolver un registro huérfano
+  const abrirResolucionHuerfano = (huerfano: any, accionFaltante: 'Entrada' | 'Salida') => {
+    let horaSugerida = '';
+    if (huerfano.hora) {
+      const [h, m] = String(huerfano.hora).split(':').map(Number);
+      if (!isNaN(h) && !isNaN(m)) {
+        const sugeridaH = accionFaltante === 'Salida' ? (h + 8) % 24 : (h + 16) % 24;
+        horaSugerida = `${String(sugeridaH).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+    }
+
+    setManualForm({
+      open: true,
+      modo: 'individual',
+      isResolution: true,
+      contextoResolucion: `Completando ${huerfano.tipo} de las ${huerfano.hora} (${huerfano.fechaOriginal}) de ${huerfano.user}`,
+      userId: huerfano.userId,
+      taskId: huerfano.taskId,
+      fechaISO: convertToISODate(huerfano.fechaOriginal),
+      hora: horaSugerida,
+      horaEntrada: '08:00',
+      horaSalida: '16:00',
+      accion: accionFaltante,
+      observaciones: 'Resolución Huérfano',
+    });
+  };
+
+  // Abrir fichaje manual en limpio (por defecto en modo Jornada Completa E+S)
+  const abrirFichajeManualNuevo = () => {
+    const ahora = new Date();
+    const horaAhora = ahora.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    setManualForm({
+      open: true,
+      modo: 'tramo',
+      isResolution: false,
+      contextoResolucion: undefined,
+      userId: usuarioDiarioId !== 'TODOS' ? usuarioDiarioId : (usuarioId || ''),
+      taskId: tareaDiarioId !== 'TODOS' ? tareaDiarioId : (tareaId || ''),
+      fechaISO: filtroHasta || getLocalDateISO(),
+      hora: horaAhora,
+      horaEntrada: '08:00',
+      horaSalida: '16:00',
+      accion: 'Entrada',
+      observaciones: 'Manual',
+    });
+  };
+
+  // Guardar fichaje manual (Jornada completa o Marcaje suelto) o resolución de huérfano
+  const handleGuardarManual = async () => {
+    const { modo, isResolution, userId, taskId, fechaISO, hora, horaEntrada, horaSalida, accion, observaciones } = manualForm;
+    const esTramo = modo === 'tramo' && !isResolution;
+
+    if (!userId || !taskId || !fechaISO) {
+      alert("Por favor, selecciona colaborador, centro y fecha.");
+      return;
+    }
+
+    if (esTramo) {
+      if (!horaEntrada || !horaSalida || convertTimeToMinutes(horaSalida) <= convertTimeToMinutes(horaEntrada)) {
+        alert("Indica una hora de entrada y salida válidas (salida posterior a entrada).");
+        return;
+      }
+    } else if (!hora || !accion) {
+      alert("Por favor, indica la hora y el tipo de acción.");
+      return;
+    }
+
+    const user = usuarios.find(u => u.id === userId);
+    const task = tareas.find(t => t.id === taskId);
+    const fechaES = convertToESDate(fechaISO);
+    const obsFinal = observaciones.trim() || (isResolution ? 'Resolución Huérfano' : 'Manual');
+
+    setManualForm(prev => ({ ...prev, open: false }));
+    setMensaje({ texto: esTramo ? 'Guardando jornada completa...' : 'Guardando fichaje manual...', tipo: 'info' });
+
+    if (esTramo) {
+      const regE = [fechaES, horaEntrada, user?.nombre || '', 'Entrada', task?.nombre || '', '0', '0', obsFinal, userId, taskId];
+      const regS = [fechaES, horaSalida, user?.nombre || '', 'Salida', task?.nombre || '', '0', '0', obsFinal, userId, taskId];
+      setRegistrosBrutos(prev => {
+        const updated = [...prev, regE, regS];
+        localStorage.setItem('cp_cache_registros', JSON.stringify(updated));
+        return updated;
+      });
+
+      try {
+        await enviarFichaje({
+          tipoAccion: "fichaje", fecha: fechaES, hora: horaEntrada,
+          usuarioId: userId, usuarioNombre: user?.nombre, accion: 'Entrada',
+          tareaId: taskId, tareaNombre: task?.nombre, latitud: 0, longitud: 0, observaciones: obsFinal
+        });
+        await enviarFichaje({
+          tipoAccion: "fichaje", fecha: fechaES, hora: horaSalida,
+          usuarioId: userId, usuarioNombre: user?.nombre, accion: 'Salida',
+          tareaId: taskId, tareaNombre: task?.nombre, latitud: 0, longitud: 0, observaciones: obsFinal
+        });
+        setMensaje({ texto: '¡Jornada completa guardada con éxito!', tipo: 'exito' });
+        setTimeout(() => setMensaje(null), 3000);
+        setTimeout(() => refrescarDatos(), 1400);
+      } catch (e) {
+        console.error(e);
+        refrescarDatos();
+      }
+    } else {
+      const nuevoReg = [
+        fechaES, hora, user?.nombre || '', accion, task?.nombre || '',
+        '0', '0', obsFinal, userId, taskId
+      ];
+      setRegistrosBrutos(prev => {
+        const updated = [...prev, nuevoReg];
+        localStorage.setItem('cp_cache_registros', JSON.stringify(updated));
+        return updated;
+      });
+
+      try {
+        await enviarFichaje({
+          tipoAccion: "fichaje",
+          fecha: fechaES,
+          hora,
+          usuarioId: userId,
+          usuarioNombre: user?.nombre,
+          accion,
+          tareaId: taskId,
+          tareaNombre: task?.nombre,
+          latitud: 0,
+          longitud: 0,
+          observaciones: obsFinal
+        });
+        setMensaje({ texto: isResolution ? '¡Registro incompleto resuelto!' : '¡Fichaje manual guardado con éxito!', tipo: 'exito' });
+        setTimeout(() => setMensaje(null), 3000);
+        setTimeout(() => refrescarDatos(), 1200);
+      } catch (e) {
+        console.error(e);
+        refrescarDatos();
+      }
     }
   };
 
@@ -847,8 +1006,9 @@ function App() {
                       <RefreshCw className="w-3 h-3 animate-spin inline" /> Guardando en nube...
                     </span>
                   ) : (
-                    <span className="text-emerald-400 flex items-center gap-1">
-                      <Zap className="w-3 h-3 inline" /> {toastFichaje.cp || 'Guardado'}
+                    <span className="text-emerald-400 flex items-center gap-1 max-w-[200px] truncate">
+                      <Zap className="w-3 h-3 inline flex-shrink-0" />
+                      <span className="truncate">{toastFichaje.ubicacion || 'Guardado'}</span>
                     </span>
                   )}
                 </div>
@@ -910,126 +1070,31 @@ function App() {
         </div>
       )}
 
-      {/* MODAL EDICIÓN FICHAJE */}
-      {editando && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white w-full max-w-sm rounded-[2rem] p-6 shadow-2xl space-y-4 border border-slate-100">
-            <div className="flex items-center gap-2 text-blue-600">
-              <Edit className="w-5 h-5" />
-              <h2 className="text-lg font-black uppercase tracking-tight">Editar Registro</h2>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Hora</label>
-                <input type="time" className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 focus:border-blue-500 focus:bg-white transition-all" value={editando.nuevaHora} onChange={e => setEditando({...editando, nuevaHora: e.target.value})} />
-              </div>
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Acción</label>
-                <select className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 focus:border-blue-500 focus:bg-white transition-all" value={editando.nuevaAccion} onChange={e => setEditando({...editando, nuevaAccion: e.target.value})}>
-                  <option value="Entrada">ENTRADA</option>
-                  <option value="Salida">SALIDA</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Centro/Tarea</label>
-                <select className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 focus:border-blue-500 focus:bg-white transition-all" value={editando.nuevaTareaId} onChange={e => setEditando({...editando, nuevaTareaId: e.target.value})}>
-                  {tareas.map((t: Tarea) => <option key={t.id} value={t.id}>{t.nombre}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="flex gap-3 pt-2">
-              <button onClick={() => setEditando(null)} className="flex-1 py-3 font-bold text-xs text-slate-400 uppercase hover:text-slate-600">Cancelar</button>
-              <button onClick={handleGuardarEdicion} className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs uppercase shadow-md transition-all">Guardar</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODALES MODULARES DE EDICIÓN Y ALTA MANUAL */}
+      <ModalEditarIndividual
+        editando={editando}
+        tareas={tareas}
+        onChange={setEditando}
+        onCancel={() => setEditando(null)}
+        onSave={handleGuardarEdicion}
+      />
 
-      {/* MODAL FICHAJE MANUAL Y RESOLUCIÓN */}
-      {modalManualOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white w-full max-w-sm rounded-[2rem] p-6 shadow-2xl space-y-4 border border-slate-100">
-            <div className="flex items-center gap-2 text-blue-600">
-              <FolderPlus className="w-5 h-5" />
-              <h2 className="text-lg font-black uppercase tracking-tight">
-                {formManualIsResolution ? 'Completar Registro' : 'Fichaje Manual'}
-              </h2>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Colaborador</label>
-                <select 
-                  className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 disabled:opacity-70 focus:border-blue-500 focus:bg-white transition-all" 
-                  value={formManualUser} 
-                  onChange={e => setFormManualUser(e.target.value)}
-                  disabled={formManualIsResolution}
-                >
-                  <option value="">Selecciona colaborador...</option>
-                  {usuarios.map(u => <option key={u.id} value={u.id}>{u.nombre}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Centro/Tarea</label>
-                <select 
-                  className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 focus:border-blue-500 focus:bg-white transition-all" 
-                  value={formManualTask} 
-                  onChange={e => setFormManualTask(e.target.value)}
-                >
-                  <option value="">Selecciona centro...</option>
-                  {tareas.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] font-black text-slate-400 uppercase">Fecha</label>
-                  <input 
-                    type="date" 
-                    className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none text-xs border border-slate-200 disabled:opacity-70 focus:border-blue-500 focus:bg-white transition-all" 
-                    value={formManualDate} 
-                    onChange={e => setFormManualDate(e.target.value)}
-                    disabled={formManualIsResolution}
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-slate-400 uppercase">Hora</label>
-                  <input 
-                    type="time" 
-                    className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none text-xs border border-slate-200 focus:border-blue-500 focus:bg-white transition-all" 
-                    value={formManualTime} 
-                    onChange={e => setFormManualTime(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] font-black text-slate-400 uppercase">Acción</label>
-                <select 
-                  className="w-full p-3 bg-slate-100 rounded-xl font-bold outline-none border border-slate-200 disabled:opacity-70 focus:border-blue-500 focus:bg-white transition-all" 
-                  value={formManualAction} 
-                  onChange={e => setFormManualAction(e.target.value)}
-                  disabled={formManualIsResolution}
-                >
-                  <option value="Entrada">ENTRADA</option>
-                  <option value="Salida">SALIDA</option>
-                </select>
-              </div>
-            </div>
-            <div className="flex gap-3 pt-2">
-              <button 
-                onClick={() => setModalManualOpen(false)} 
-                className="flex-1 py-3 font-bold text-xs text-slate-400 uppercase hover:text-slate-600"
-              >
-                Cancelar
-              </button>
-              <button 
-                onClick={handleGuardarManual} 
-                className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs uppercase shadow-md transition-all"
-              >
-                Guardar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalEditarTramo
+        editandoTramo={editandoTramo}
+        tareas={tareas}
+        onChange={setEditandoTramo}
+        onCancel={() => setEditandoTramo(null)}
+        onSave={handleGuardarEdicionTramo}
+      />
+
+      <ModalFichajeManual
+        form={manualForm}
+        usuarios={usuarios}
+        tareas={tareas}
+        onChange={setManualForm}
+        onCancel={() => setManualForm(prev => ({ ...prev, open: false }))}
+        onSave={handleGuardarManual}
+      />
 
       {/* MODAL CONFIGURACIÓN MAESTROS */}
       {editandoConfig && (
@@ -1048,7 +1113,19 @@ function App() {
       {/* REPORTE DE IMPRESIÓN */}
       <div className="hidden print:block w-full">
         <div className="report-title">Reporte de Control de Presencia</div>
-        <p><strong>Periodo:</strong> {formatearFechaES(filtroDesde)} al {formatearFechaES(filtroHasta)}</p>
+        <p>
+          <strong>Periodo:</strong> {formatearFechaES(filtroDesde)} al {formatearFechaES(filtroHasta)}
+          {' · '}
+          <strong>Total acumulado:</strong> {formatDuration(
+            dataStore.dias.reduce((accDia: number, dia: any) => {
+              const filtrados = dia.tramos.filter((t: any) =>
+                (usuarioDiarioId === 'TODOS' || t.userId === usuarioDiarioId) &&
+                (tareaDiarioId === 'TODOS' || t.taskId === tareaDiarioId)
+              );
+              return accDia + filtrados.reduce((s: number, t: any) => s + t.durMin, 0);
+            }, 0)
+          )}
+        </p>
         <table>
           <thead><tr><th>Fecha</th><th>Usuario</th><th>Centro</th><th>Entrada</th><th>Salida</th><th>Total</th><th>Ubicación</th></tr></thead>
           <tbody>
@@ -1056,9 +1133,9 @@ function App() {
               dia.tramos
                 .filter((t: any) => (usuarioDiarioId === 'TODOS' || t.userId === usuarioDiarioId) && (tareaDiarioId === 'TODOS' || t.taskId === tareaDiarioId))
                 .map((t: any, i: number) => (
-                  <tr key={i}>
+                  <tr key={`${dia.iso}-${i}`}>
                     <td>{formatearFechaES(dia.iso)}</td><td>{t.user}</td><td>{t.task}</td><td>{t.inicio}</td><td>{t.fin}</td><td>{t.durStr}</td>
-                    <td>{formatGPSObs(t.entradaGPS?.obs, t.salidaGPS?.obs)}</td>
+                    <td>{formatGPSObs(t.entradaGPS?.obs, t.salidaGPS?.obs, t.entradaGPS, t.salidaGPS)}</td>
                   </tr>
                 ))
             )}
@@ -1258,235 +1335,438 @@ function App() {
             </div>
           )}
 
-          {/* TAB 2: DIARIO */}
-          {tabActiva === 'informes' && (
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="flex justify-between items-center mb-2.5">
-                <h1 className="text-base font-black uppercase tracking-tight flex items-center gap-1 text-slate-800">
-                  <CalendarDays className="w-4 h-4 text-blue-600" />
-                  <span>Diario de Fichajes</span>
-                </h1>
-                
-                <div className="flex gap-1.5">
-                  <button 
-                    onClick={abrirFichajeManualNuevo}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-black uppercase flex items-center gap-1 transition-colors shadow-sm"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Fichaje
-                  </button>
-                  <button 
-                    onClick={handlePrint} 
-                    className="bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-black uppercase flex items-center gap-1 transition-colors shadow-sm"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> Reporte
-                  </button>
-                </div>
-              </div>
+          {/* TAB 2: DIARIO Y EDICIÓN DE PERIODO */}
+          {tabActiva === 'informes' && (() => {
+            const diasFiltradosBase = dataStore.dias.map((dia: any) => {
+              const tramos = dia.tramos.filter((t: any) =>
+                (usuarioDiarioId === 'TODOS' || t.userId === usuarioDiarioId) &&
+                (tareaDiarioId === 'TODOS' || t.taskId === tareaDiarioId)
+              );
+              const huerfanos = dia.huerfanos.filter((h: any) =>
+                (usuarioDiarioId === 'TODOS' || h.userId === usuarioDiarioId) &&
+                (tareaDiarioId === 'TODOS' || h.taskId === tareaDiarioId)
+              );
+              return { ...dia, tramos, huerfanos };
+            }).filter((dia: any) => dia.tramos.length > 0 || dia.huerfanos.length > 0);
 
-              {/* Filtros */}
-              <div className="bg-slate-50 border border-slate-200 p-2.5 rounded-2xl space-y-2 mb-2.5">
-                <div className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200">
-                  <User className="w-3.5 h-3.5 text-slate-400" />
-                  <select 
-                    className="flex-1 bg-transparent text-xs font-black outline-none border-none cursor-pointer py-1"
-                    value={usuarioDiarioId} 
-                    onChange={(e) => setUsuarioDiarioId(e.target.value)}
-                  >
-                    <option value="TODOS">TODOS LOS COLABORADORES</option>
-                    {usuarios.map((u: Usuario) => (
-                      <option key={u.id} value={u.id}>{u.nombre.toUpperCase()}{u.activo === false ? ' [INACTIVO]' : ''}</option>
-                    ))}
-                  </select>
-                </div>
+            const totalTramosPeriodo = diasFiltradosBase.reduce((acc: number, d: any) => acc + d.tramos.length, 0);
+            const totalIncompletosPeriodo = diasFiltradosBase.reduce(
+              (acc: number, d: any) =>
+                acc + d.huerfanos.length + d.tramos.filter((t: any) => t.durMin <= 0).length,
+              0
+            );
+            const totalMinPeriodo = diasFiltradosBase.reduce(
+              (acc: number, d: any) => acc + d.tramos.reduce((s: number, t: any) => s + t.durMin, 0),
+              0
+            );
 
-                <div className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200">
-                  <FolderOpen className="w-3.5 h-3.5 text-slate-400" />
-                  <select 
-                    className="flex-1 bg-transparent text-xs font-black outline-none border-none cursor-pointer py-1"
-                    value={tareaDiarioId} 
-                    onChange={(e) => setTareaDiarioId(e.target.value)}
-                  >
-                    <option value="TODOS">TODOS LOS CENTROS</option>
-                    {tareas.map((t: Tarea) => (
-                      <option key={t.id} value={t.id}>{t.nombre.toUpperCase()}{t.activo === false ? ' [INACTIVO]' : ''}</option>
-                    ))}
-                  </select>
-                </div>
+            const diasVisibles = diasFiltradosBase.map((dia: any) => {
+              if (filtroEstadoDiario === 'incompletos') {
+                return {
+                  ...dia,
+                  tramos: dia.tramos.filter((t: any) => t.durMin <= 0),
+                  huerfanos: dia.huerfanos,
+                };
+              }
+              if (filtroEstadoDiario === 'completos') {
+                return {
+                  ...dia,
+                  tramos: dia.tramos.filter((t: any) => t.durMin > 0),
+                  huerfanos: [],
+                };
+              }
+              return dia;
+            }).filter((dia: any) => dia.tramos.length > 0 || dia.huerfanos.length > 0);
 
-                <div className="grid grid-cols-2 gap-2">
-                  <input type="date" value={filtroDesde} onChange={(e) => setFiltroDesde(e.target.value)} className="p-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" />
-                  <input type="date" value={filtroHasta} onChange={(e) => setFiltroHasta(e.target.value)} className="p-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" />
-                </div>
+            const aplicarPreset = (preset: 'hoy' | 'semana' | 'mes' | 'mes_anterior') => {
+              const r = getPresetRange(preset);
+              setFiltroDesde(r.desde);
+              setFiltroHasta(r.hasta);
+            };
 
-                <div className="flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-2">
-                    <input type="checkbox" id="check-h" checked={incluirHistorico} onChange={e => setIncluirHistorico(e.target.checked)} className="w-4 h-4 accent-blue-600 rounded" />
-                    <label htmlFor="check-h" className="text-[11px] font-black uppercase text-slate-500 cursor-pointer">Incluir histórico</label>
-                  </div>
+            return (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                  <h1 className="text-base font-black uppercase tracking-tight flex items-center gap-1 text-slate-800">
+                    <CalendarDays className="w-4 h-4 text-blue-600" />
+                    <span>Diario y Edición</span>
+                  </h1>
                   
-                  <button 
-                    onClick={() => refrescarDatos()}
-                    className="text-[11px] font-black text-blue-600 uppercase flex items-center gap-1"
-                    disabled={refrescando}
-                  >
-                    <RefreshCw className={`w-3 h-3 ${refrescando ? 'animate-spin' : ''}`} />
-                    <span>{refrescando ? 'Actualizando...' : 'Actualizar'}</span>
-                  </button>
+                  <div className="flex gap-1.5">
+                    <button 
+                      onClick={abrirFichajeManualNuevo}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-black uppercase flex items-center gap-1 transition-colors shadow-sm cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Añadir
+                    </button>
+                    <button 
+                      onClick={handlePrint} 
+                      className="bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-black uppercase flex items-center gap-1 transition-colors shadow-sm cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Reporte
+                    </button>
+                  </div>
                 </div>
 
-                {/* Indicador de Último Volcado en el Diario si procede */}
-                {ultimoVolcado && !incluirHistorico && (
-                  <div className="text-[10px] text-slate-400 font-semibold bg-white/70 px-2 py-1 rounded-lg border border-slate-150 flex items-center gap-1">
-                    <Archive className="w-3 h-3 text-slate-400" />
-                    <span>Datos activos desde el {formatearFechaES(ultimoVolcado.fechaCorte)}</span>
+                {/* Panel de Filtros y Revisión de Periodo */}
+                <div className="bg-slate-50 border border-slate-200 p-2.5 rounded-2xl space-y-2 mb-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <div className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200">
+                      <User className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                      <select 
+                        className="flex-1 bg-transparent text-xs font-black outline-none border-none cursor-pointer py-0.5 min-w-0"
+                        value={usuarioDiarioId} 
+                        onChange={(e) => setUsuarioDiarioId(e.target.value)}
+                      >
+                        <option value="TODOS">TODOS LOS COLABORADORES</option>
+                        {usuarios.map((u: Usuario) => (
+                          <option key={u.id} value={u.id}>{u.nombre.toUpperCase()}{u.activo === false ? ' [INACTIVO]' : ''}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200">
+                      <FolderOpen className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                      <select 
+                        className="flex-1 bg-transparent text-xs font-black outline-none border-none cursor-pointer py-0.5 min-w-0"
+                        value={tareaDiarioId} 
+                        onChange={(e) => setTareaDiarioId(e.target.value)}
+                      >
+                        <option value="TODOS">TODOS LOS CENTROS</option>
+                        {tareas.map((t: Tarea) => (
+                          <option key={t.id} value={t.id}>{t.nombre.toUpperCase()}{t.activo === false ? ' [INACTIVO]' : ''}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                )}
-              </div>
 
-              {/* Listado de Días */}
-              <div className="flex-1 overflow-y-auto space-y-2.5 pb-2 custom-scrollbar">
-                {dataStore.dias.length === 0 ? (
-                  <div className="text-center py-8 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-bold text-slate-400">
-                    No se han encontrado registros en este rango de fechas.
+                  {/* Atajos rápidos de periodo */}
+                  <div className="flex flex-wrap gap-1">
+                    {([
+                      { id: 'hoy', label: 'Hoy' },
+                      { id: 'semana', label: 'Semana' },
+                      { id: 'mes', label: 'Este mes' },
+                      { id: 'mes_anterior', label: 'Mes ant.' },
+                    ] as const).map(p => {
+                      const rango = getPresetRange(p.id);
+                      const activo = filtroDesde === rango.desde && filtroHasta === rango.hasta;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => aplicarPreset(p.id)}
+                          className={`flex-1 min-w-[68px] py-1.5 px-2 rounded-lg text-[10px] font-black uppercase border transition-all cursor-pointer ${
+                            activo
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-blue-300'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : (
-                  dataStore.dias.map((dia: any) => {
-                    const tramos = dia.tramos.filter((t: any) => (usuarioDiarioId === 'TODOS' || t.userId === usuarioDiarioId) && (tareaDiarioId === 'TODOS' || t.taskId === tareaDiarioId));
-                    const huerfanos = dia.huerfanos.filter((h: any) => (usuarioDiarioId === 'TODOS' || h.userId === usuarioDiarioId) && (tareaDiarioId === 'TODOS' || h.taskId === tareaDiarioId));
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <input type="date" value={filtroDesde} onChange={(e) => setFiltroDesde(e.target.value)} className="p-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500" />
+                    <input type="date" value={filtroHasta} onChange={(e) => setFiltroHasta(e.target.value)} className="p-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500" />
+                  </div>
+
+                  {/* Filtro de Auditoría (Todos / Incompletos / Completos) */}
+                  <div className="flex bg-slate-200/70 p-1 rounded-xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFiltroEstadoDiario('todos')}
+                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all cursor-pointer ${
+                        filtroEstadoDiario === 'todos'
+                          ? 'bg-white text-blue-700 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      Todos ({totalTramosPeriodo + totalIncompletosPeriodo})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFiltroEstadoDiario('incompletos')}
+                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                        filtroEstadoDiario === 'incompletos'
+                          ? 'bg-rose-600 text-white shadow-sm'
+                          : totalIncompletosPeriodo > 0
+                            ? 'bg-rose-50 text-rose-600 hover:bg-rose-100'
+                            : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>Incompletos ({totalIncompletosPeriodo})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFiltroEstadoDiario('completos')}
+                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all cursor-pointer ${
+                        filtroEstadoDiario === 'completos'
+                          ? 'bg-white text-emerald-700 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      Completos
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-0.5">
+                    <div className="flex items-center gap-2">
+                      <input type="checkbox" id="check-h" checked={incluirHistorico} onChange={e => setIncluirHistorico(e.target.checked)} className="w-4 h-4 accent-blue-600 rounded" />
+                      <label htmlFor="check-h" className="text-[11px] font-black uppercase text-slate-500 cursor-pointer">Incluir histórico</label>
+                    </div>
                     
-                    if (tramos.length === 0 && huerfanos.length === 0) return null;
-                    const total = tramos.reduce((acc: number, t: any) => acc + t.durMin, 0);
-                    
-                    return (
-                      <div key={dia.iso} className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-sm space-y-2">
-                        {/* Cabecera del día */}
-                        <div className="flex justify-between items-center border-b border-slate-100 pb-1">
-                          <span className="text-[11px] font-black text-slate-400 uppercase">
-                            {new Date(dia.iso + 'T00:00:00').toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' })}
-                          </span>
-                          <span className="text-base font-black text-blue-900">{Math.floor(total/60)}h {total%60}m</span>
-                        </div>
+                    <button 
+                      onClick={() => refrescarDatos()}
+                      className="text-[11px] font-black text-blue-600 uppercase flex items-center gap-1 cursor-pointer"
+                      disabled={refrescando}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refrescando ? 'animate-spin' : ''}`} />
+                      <span>{refrescando ? 'Actualizando...' : 'Actualizar'}</span>
+                    </button>
+                  </div>
 
-                        {/* Tramos Completados */}
-                        <div className="space-y-1.5">
-                          {tramos.map((t: any, i: number) => (
-                            <div key={i} className="bg-slate-50 p-2 rounded-xl border border-slate-100 flex flex-col justify-between gap-1 relative group">
-                              <div className="flex justify-between items-start">
-                                <div>
-                                  <p className="text-xs font-black text-slate-900 uppercase leading-none mb-0.5">{t.user}</p>
-                                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{t.task}</p>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-xs font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md">{t.durStr}</span>
-                                  {/* Botón borrar tramo completo */}
-                                  <button 
-                                    onClick={() => handleBorrarTramoCompleto(t.fechaOriginal, t.inicio, t.fin, t.userId, t.taskId, t.user)}
-                                    className="text-slate-300 hover:text-rose-500 p-0.5 transition-colors"
-                                    title="Borrar jornada completa"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                              
-                              <div className="flex justify-between items-center text-xs text-slate-600 border-t border-slate-200/40 pt-1.5">
-                                <div className="flex gap-2">
-                                  {/* Entrada */}
-                                  <span className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-0.5 text-[11px]">
-                                    <span className="font-black text-emerald-600">E:</span> {t.inicio}
-                                    <button 
-                                      onClick={() => setEditando({usuarioId: t.userId, fecha: t.fechaOriginal, horaOriginal: t.inicio, nuevaHora: t.inicio, nuevaAccion: 'Entrada', nuevaTareaId: t.taskId, accionOriginal: 'Entrada'})}
-                                      className="text-blue-500 hover:text-blue-700 ml-1"
-                                      title="Editar entrada"
-                                    >
-                                      <Edit className="w-3 h-3" />
-                                    </button>
-                                    <button 
-                                      onClick={() => handleBorrarIndividual(t.fechaOriginal, t.inicio, 'Entrada', t.userId, t.taskId, t.user)}
-                                      className="text-rose-400 hover:text-rose-600 ml-0.5"
-                                      title="Borrar entrada"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  </span>
+                  {/* Resumen rápido del periodo seleccionado */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200/80 text-[11px]">
+                    <span className="font-bold text-slate-500 flex items-center gap-1">
+                      <SlidersHorizontal className="w-3 h-3 text-blue-600" />
+                      Total periodo: <strong className="text-blue-900 font-black">{formatDuration(totalMinPeriodo)}</strong>
+                    </span>
+                    {totalIncompletosPeriodo > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setFiltroEstadoDiario(filtroEstadoDiario === 'incompletos' ? 'todos' : 'incompletos')}
+                        className="text-[10px] font-black text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full hover:bg-rose-100 cursor-pointer"
+                      >
+                        {totalIncompletosPeriodo} por revisar
+                      </button>
+                    ) : (
+                      <span className="text-[10px] font-black text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Sin incompletos ✓
+                      </span>
+                    )}
+                  </div>
 
-                                  {/* Salida */}
-                                  <span className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-0.5 text-[11px]">
-                                    <span className="font-black text-rose-500">S:</span> {t.fin}
-                                    <button 
-                                      onClick={() => setEditando({usuarioId: t.userId, fecha: t.fechaOriginal, horaOriginal: t.fin, nuevaHora: t.fin, nuevaAccion: 'Salida', nuevaTareaId: t.taskId, accionOriginal: 'Salida'})}
-                                      className="text-blue-500 hover:text-blue-700 ml-1"
-                                      title="Editar salida"
-                                    >
-                                      <Edit className="w-3 h-3" />
-                                    </button>
-                                    <button 
-                                      onClick={() => handleBorrarIndividual(t.fechaOriginal, t.fin, 'Salida', t.userId, t.taskId, t.user)}
-                                      className="text-rose-400 hover:text-rose-600 ml-0.5"
-                                      title="Borrar salida"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  </span>
-                                </div>
-                                
-                                {/* Info CP */}
-                                <div className="text-[10px] text-slate-400 font-bold flex items-center gap-1" title="Ubicación registrada">
-                                  <MapPin className="w-3 h-3 text-blue-500" />
-                                  <span>{formatGPSObs(t.entradaGPS?.obs, t.salidaGPS?.obs)}</span>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                  {/* Indicador de Último Volcado en el Diario si procede */}
+                  {ultimoVolcado && !incluirHistorico && (
+                    <div className="text-[10px] text-slate-400 font-semibold bg-white/70 px-2 py-1 rounded-lg border border-slate-200/60 flex items-center gap-1">
+                      <Archive className="w-3 h-3 text-slate-400" />
+                      <span>Datos activos desde el {formatearFechaES(ultimoVolcado.fechaCorte)}</span>
+                    </div>
+                  )}
+                </div>
 
-                        {/* Fichadas Huérfanas */}
-                        {huerfanos.length > 0 && (
-                          <div className="space-y-1 pt-1.5 border-t border-dashed border-slate-200">
-                            <p className="text-[10px] font-black text-rose-500 uppercase tracking-widest flex items-center gap-1">
-                              <AlertTriangle className="w-3 h-3 text-rose-500" />
-                              <span>Incompletos o errores</span>
-                            </p>
-                            {huerfanos.map((h: any, i: number) => (
-                              <div key={i} className="flex justify-between items-center bg-rose-50/60 p-1.5 rounded-xl border border-rose-100">
-                                <div className="text-xs flex items-center">
-                                  <span className={`font-black px-1.5 py-0.5 rounded text-[10px] mr-1.5 ${h.tipo === 'Entrada' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                                    {h.tipo.toUpperCase()}
-                                  </span>
-                                  <span className="font-extrabold text-slate-800 mr-1.5 text-xs">{h.hora}</span>
-                                  <span className="text-slate-500 font-black uppercase truncate max-w-[100px] text-[11px]">{h.user}</span>
-                                </div>
-                                <div className="flex gap-1.5 items-center">
-                                  <button 
-                                    onClick={() => abrirResolucionHuerfano(h, h.tipo === 'Entrada' ? 'Salida' : 'Entrada')}
-                                    className="bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 px-2 py-1 rounded-lg text-[10px] font-black uppercase flex items-center gap-0.5 transition-colors shadow-sm"
-                                  >
-                                    <Plus className="w-3 h-3" /> Completar
-                                  </button>
-                                  <button 
-                                    onClick={() => setEditando({usuarioId: h.userId, fecha: h.fechaOriginal, horaOriginal: h.hora, nuevaHora: h.hora, nuevaAccion: h.tipo, nuevaTareaId: h.taskId, accionOriginal: h.tipo})}
-                                    className="text-blue-500 hover:text-blue-700 p-0.5"
-                                  >
-                                    <Edit className="w-3 h-3" />
-                                  </button>
-                                  <button 
-                                    onClick={() => handleBorrarIndividual(h.fechaOriginal, h.hora, h.tipo, h.userId, h.taskId, h.user)}
-                                    className="text-rose-400 hover:text-rose-600 p-0.5"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                {/* Listado de Días */}
+                <div className="flex-1 overflow-y-auto space-y-2.5 pb-2 custom-scrollbar">
+                  {diasVisibles.length === 0 ? (
+                    <div className="text-center py-8 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-bold text-slate-400 px-4">
+                      {filtroEstadoDiario === 'incompletos'
+                        ? '¡Genial! No hay fichajes incompletos ni errores en este periodo.'
+                        : 'No se han encontrado registros en este rango de fechas.'}
+                    </div>
+                  ) : (
+                    diasVisibles.map((dia: any) => {
+                      const total = dia.tramos.reduce((acc: number, t: any) => acc + t.durMin, 0);
+                      
+                      return (
+                        <div key={dia.iso} className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-sm space-y-2">
+                          {/* Cabecera del día */}
+                          <div className="flex justify-between items-center border-b border-slate-100 pb-1">
+                            <span className="text-[11px] font-black text-slate-500 uppercase">
+                              {new Date(dia.iso + 'T00:00:00').toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' })}
+                            </span>
+                            <span className="text-base font-black text-blue-900">{formatDuration(total)}</span>
                           </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
+
+                          {/* Tramos Completados */}
+                          {dia.tramos.length > 0 && (
+                            <div className="space-y-1.5">
+                              {dia.tramos.map((t: any, i: number) => (
+                                <div key={i} className={`p-2.5 rounded-xl border flex flex-col justify-between gap-1.5 relative group ${t.durMin <= 0 ? 'bg-amber-50/60 border-amber-200' : 'bg-slate-50 border-slate-200/70'}`}>
+                                  <div className="flex justify-between items-start gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-black text-slate-900 uppercase leading-none mb-0.5 truncate">{t.user}</p>
+                                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider truncate">{t.task}</p>
+                                    </div>
+                                    <div className="flex items-center gap-1 flex-shrink-0">
+                                      <span className={`text-xs font-black px-2 py-0.5 rounded-md ${t.durMin <= 0 ? 'text-rose-700 bg-rose-100' : 'text-blue-700 bg-blue-50'}`}>
+                                        {t.durStr}
+                                      </span>
+                                      {/* Editar jornada completa (tramo) */}
+                                      <button
+                                        onClick={() => setEditandoTramo({
+                                          usuarioId: t.userId,
+                                          usuarioNombre: t.user,
+                                          fechaOriginal: t.fechaOriginal,
+                                          nuevaFechaISO: convertToISODate(t.fechaOriginal),
+                                          inicioOriginal: t.inicio,
+                                          nuevaHoraEntrada: normalizeTimeForInput(t.inicio),
+                                          finOriginal: t.fin,
+                                          nuevaHoraSalida: normalizeTimeForInput(t.fin),
+                                          taskIdOriginal: t.taskId,
+                                          nuevaTareaId: t.taskId,
+                                        })}
+                                        className="text-blue-600 hover:bg-blue-100 bg-white border border-blue-200 p-1.5 rounded-lg transition-colors cursor-pointer"
+                                        title="Editar jornada completa (fecha, centro y horas)"
+                                      >
+                                        <Edit className="w-3.5 h-3.5" />
+                                      </button>
+                                      {/* Botón borrar tramo completo */}
+                                      <button 
+                                        onClick={() => handleBorrarTramoCompleto(t.fechaOriginal, t.inicio, t.fin, t.userId, t.taskId, t.user)}
+                                        className="text-rose-500 hover:bg-rose-100 bg-white border border-rose-200 p-1.5 rounded-lg transition-colors cursor-pointer"
+                                        title="Borrar jornada completa"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  
+                                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 border-t border-slate-200/60 pt-1.5">
+                                    {/* Entrada */}
+                                    <span className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 text-[11px]">
+                                      <span className="font-black text-emerald-600">E:</span>
+                                      <span className="font-bold text-slate-800">{t.inicio}</span>
+                                      <button 
+                                        onClick={() => setEditando({
+                                          usuarioId: t.userId,
+                                          usuarioNombre: t.user,
+                                          fechaOriginal: t.fechaOriginal,
+                                          nuevaFechaISO: convertToISODate(t.fechaOriginal),
+                                          horaOriginal: t.inicio,
+                                          nuevaHora: normalizeTimeForInput(t.inicio),
+                                          accionOriginal: 'Entrada',
+                                          nuevaAccion: 'Entrada',
+                                          nuevaTareaId: t.taskId,
+                                          observacionesOriginal: t.entradaGPS?.obs || '',
+                                          nuevasObservaciones: t.entradaGPS?.obs || '',
+                                        })}
+                                        className="text-blue-500 hover:text-blue-700 p-0.5 ml-0.5 cursor-pointer"
+                                        title="Editar entrada"
+                                      >
+                                        <Edit className="w-3 h-3" />
+                                      </button>
+                                      <button 
+                                        onClick={() => handleBorrarIndividual(t.fechaOriginal, t.inicio, 'Entrada', t.userId, t.taskId, t.user)}
+                                        className="text-rose-400 hover:text-rose-600 p-0.5 cursor-pointer"
+                                        title="Borrar entrada"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </span>
+
+                                    {/* Salida */}
+                                    <span className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 text-[11px]">
+                                      <span className="font-black text-rose-500">S:</span>
+                                      <span className="font-bold text-slate-800">{t.fin}</span>
+                                      <button 
+                                        onClick={() => setEditando({
+                                          usuarioId: t.userId,
+                                          usuarioNombre: t.user,
+                                          fechaOriginal: t.fechaOriginal,
+                                          nuevaFechaISO: convertToISODate(t.fechaOriginal),
+                                          horaOriginal: t.fin,
+                                          nuevaHora: normalizeTimeForInput(t.fin),
+                                          accionOriginal: 'Salida',
+                                          nuevaAccion: 'Salida',
+                                          nuevaTareaId: t.taskId,
+                                          observacionesOriginal: t.salidaGPS?.obs || '',
+                                          nuevasObservaciones: t.salidaGPS?.obs || '',
+                                        })}
+                                        className="text-blue-500 hover:text-blue-700 p-0.5 ml-0.5 cursor-pointer"
+                                        title="Editar salida"
+                                      >
+                                        <Edit className="w-3 h-3" />
+                                      </button>
+                                      <button 
+                                        onClick={() => handleBorrarIndividual(t.fechaOriginal, t.fin, 'Salida', t.userId, t.taskId, t.user)}
+                                        className="text-rose-400 hover:text-rose-600 p-0.5 cursor-pointer"
+                                        title="Borrar salida"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  </div>
+
+                                  {/* Geolocalización precisa con enlace directo a Google Maps */}
+                                  <div className="pt-0.5">
+                                    <LocationBadge entradaGPS={t.entradaGPS} salidaGPS={t.salidaGPS} />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Fichadas Huérfanas / Incompletas */}
+                          {dia.huerfanos.length > 0 && (
+                            <div className="space-y-1.5 pt-1.5 border-t border-dashed border-slate-200">
+                              <p className="text-[10px] font-black text-rose-500 uppercase tracking-widest flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 text-rose-500" />
+                                <span>Incompletos o sin emparejar</span>
+                              </p>
+                              {dia.huerfanos.map((h: any, i: number) => (
+                                <div key={i} className="bg-rose-50/70 p-2.5 rounded-xl border border-rose-200/80 space-y-1.5">
+                                  <div className="flex flex-wrap justify-between items-center gap-2">
+                                    <div className="text-xs flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <span className={`font-black px-1.5 py-0.5 rounded text-[10px] ${h.tipo === 'Entrada' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                        {h.tipo.toUpperCase()}
+                                      </span>
+                                      <span className="font-extrabold text-slate-900 text-xs">{h.hora}</span>
+                                      <span className="text-slate-700 font-black uppercase truncate max-w-[130px] text-[11px]">{h.user}</span>
+                                    </div>
+                                    <div className="flex gap-1.5 items-center">
+                                      <button 
+                                        onClick={() => abrirResolucionHuerfano(h, h.tipo === 'Entrada' ? 'Salida' : 'Entrada')}
+                                        className="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase flex items-center gap-1 transition-colors shadow-sm cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" /> Completar {h.tipo === 'Entrada' ? 'Salida' : 'Entrada'}
+                                      </button>
+                                      <button 
+                                        onClick={() => setEditando({
+                                          usuarioId: h.userId,
+                                          usuarioNombre: h.user,
+                                          fechaOriginal: h.fechaOriginal,
+                                          nuevaFechaISO: convertToISODate(h.fechaOriginal),
+                                          horaOriginal: h.hora,
+                                          nuevaHora: normalizeTimeForInput(h.hora),
+                                          accionOriginal: h.tipo,
+                                          nuevaAccion: h.tipo,
+                                          nuevaTareaId: h.taskId,
+                                          observacionesOriginal: h.obs || '',
+                                          nuevasObservaciones: h.obs || '',
+                                        })}
+                                        className="bg-white border border-blue-200 text-blue-600 hover:bg-blue-50 p-1.5 rounded-lg cursor-pointer"
+                                        title="Editar marcaje"
+                                      >
+                                        <Edit className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button 
+                                        onClick={() => handleBorrarIndividual(h.fechaOriginal, h.hora, h.tipo, h.userId, h.taskId, h.user)}
+                                        className="bg-white border border-rose-200 text-rose-500 hover:bg-rose-50 p-1.5 rounded-lg cursor-pointer"
+                                        title="Borrar marcaje"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-500">
+                                    <span className="font-bold uppercase tracking-wider">{h.task}</span>
+                                    <LocationBadge singleGPS={{ lat: h.lat, lon: h.lon, obs: h.obs }} />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB 3: ANÁLISIS */}
           {tabActiva === 'analisis' && (

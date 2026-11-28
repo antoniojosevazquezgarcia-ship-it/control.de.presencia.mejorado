@@ -1,0 +1,54 @@
+
+RESUMEN ESTRATÉGICO Y CONCEPTUAL: APP CONTROL DE PRESENCIA "CP"
+
+Este documento resume la lógica de negocio, las ideas de diseño y la arquitectura funcional 
+desarrolladas para la aplicación, centrándose en el "QUÉ" y el "PARA QUÉ", facilitando su 
+evolución en entornos de desarrollo avanzados.
+
+1. CONCEPTO CENTRAL
+La aplicación se concibe como una PWA (Progressive Web App) ligera y de alta disponibilidad, 
+diseñada específicamente para el uso móvil en entornos laborales dinámicos. El objetivo 
+principal es eliminar la fricción en el registro de jornada, sustituyendo las hojas de 
+cálculo manuales por una interfaz táctil intuitiva.
+
+2. ARQUITECTURA DE DATOS (EL CEREBRO)
+Se ha optado por un modelo de sincronización en tiempo real basado en tres pilares:
+- Almacenamiento Estructurado: Uso de Google Sheets como base de datos relacional para 
+  gestionar registros de entrada/salida, configuraciones de usuarios y catálogo de tareas.
+- Backend Invisible: Un motor en la nube que actúa como intermediario, procesando las 
+  peticiones del móvil y asegurando la integridad de los datos antes de escribirlos.
+- Persistencia Local: El sistema recuerda al último usuario en el dispositivo para 
+  acelerar el fichaje recurrente.
+
+3. FUNCIONALIDADES CLAVE DESARROLLADAS
+- Fichaje en Dos Pasos: Selección de usuario y tarea con botones de acción inmediata 
+  (Entrada/Salida) con feedback visual de confirmación horaria.
+- Geolocalización Silenciosa: Captura de coordenadas GPS sin interrumpir el flujo del 
+  usuario.
+- Inteligencia de Ubicación (Geocodificación): Conversión automática de coordenadas en 
+  Códigos Postales para dar contexto geográfico a los registros de forma automática.
+- Parametrización desde la App: Capacidad de añadir nuevos empleados o tipos de tarea 
+  directamente desde el dispositivo, sin necesidad de abrir la base de datos.
+
+4. INTELIGENCIA DE NEGOCIO (DASHBOARD)
+El panel de informes no es un simple visor de datos, sino una herramienta de cálculo:
+- Emparejamiento de Jornada: Lógica interna que busca la entrada y la salida de un mismo 
+  día y tarea para calcular la duración exacta.
+- Filtros Temporales: Capacidad de consultar rangos de fechas (meses, semanas) para 
+  auditorías rápidas.
+- Cálculo de KPIs: Visualización del total de horas trabajadas acumuladas en el periodo 
+  seleccionado.
+
+5. EXPERIENCIA DE USUARIO (UX/UI)
+- Diseño "Mobile First": Botones de gran tamaño para uso con el pulgar, tipografía clara 
+  y navegación por pestañas deslizantes.
+- Identidad Corporativa: Implementación de un icono de acceso directo (PWA) con diseño 
+  circular y marca "CP" para que la web se comporte como una aplicación instalada.
+- Feedback de Estado: Mensajes de éxito en colores semánticos (verde/rojo) para dar 
+  seguridad al empleado de que su acción ha sido registrada.
+
+6. VISIÓN DE FUTURO
+El diseño actual permite escalar hacia:
+- Exportación automática de informes mensuales firmados.
+- Gestión de permisos y roles (Admin vs Usuario).
+- Alertas de olvido de fichaje de salida basadas en tiempo de jornada estándar.

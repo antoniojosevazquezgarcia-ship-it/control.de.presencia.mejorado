@@ -1,0 +1,65 @@
+Premisas de trabajo y reglas de diseño que marcamos para el proyecto. Te lo dejo estructurado para que puedas copiarlo y utilizarlo como estándar en tus futuras aplicaciones:
+
+**Reglas Generales de Desarrollo y Metodología**
+
+* Cualquier trabajo debe tomar como punto de partida los ficheros de backend y frontend actuales que se faciliten.
+
+
+* Bajo ningún concepto se pueden perder funcionalidades ni hacer simplificaciones sin consentimiento previo.
+
+
+* Los cambios en el código se entregarán siempre en **bloques bien definidos** (vistas completas o secciones delimitadas por comentarios) para evitar errores de copiar y pegar mediante cambios "quirúrgicos".
+
+
+* Cualquier modificación debe ir precedida de una propuesta de mejora con una **hoja de ruta** clara antes de tocar el código.
+
+
+* Las actualizaciones nunca deben afectar negativamente a los usuarios que ya están operando con la aplicación ni alterar su funcionamiento diario.
+
+
+* Es obligatorio respetar el estándar de colores de la interfaz, sin inventar ni modificar la paleta sin autorización.
+
+
+
+**Regla de Oro: Diseño Mobile-First**
+
+* La aplicación debe funcionar en escritorio, pero su diseño debe estar **expresamente pensado y optimizado para móviles y tablets**, ya que es el dispositivo principal en el entorno de fábrica.
+
+
+* Esta premisa se aplicará sistemáticamente a absolutamente todas las vistas y componentes nuevos o modificados.
+
+
+* 
+**Estructura Flexible (`flexWrap: 'wrap'`):** Todos los contenedores de botones y formularios deben permitir que los elementos fluyan hacia abajo en pantallas estrechas para evitar que se aplasten.
+
+
+* 
+**Anchos Mínimos Dinámicos (`minWidth`):** Los campos ocuparán el 100% del ancho en móviles y solo se colocarán uno al lado del otro si hay espacio real en pantallas grandes.
+
+
+* 
+**Elementos Táctiles:** Todos los inputs, selectores y botones deben tener un tamaño adecuado (padding mínimo de 12px o 15px) para facilitar la pulsación con el dedo y evitar clics accidentales.
+
+
+* 
+**Tablas Deslizables (`overflowX: 'auto'`):** Ninguna tabla debe romper la pantalla del móvil; todas deben estar contenidas en un marco con desplazamiento horizontal.
+
+
+* 
+**Cero Redundancias:** Las pantallas operativas deben ser limpias y centrarse en el espacio de trabajo, delegando las gráficas y datos secundarios a la sección de reportes.
+
+
+
+**Rendimiento y Optimización**
+
+* Es una prioridad absoluta la **optimización de los recursos para minimizar los tiempos de respuesta** de la aplicación.
+
+
+* Se debe evitar que la pantalla se quede "pensando" o congelada al guardar datos, crear plantillas, procesar pedidos o refrescar información.
+
+
+* Se deben **optimizar los parámetros de impresión** para reducir al máximo el gasto de folios y evitar la impresión innecesaria de páginas en blanco.
+
+En aplicaciones que se prevean que pueden ser extensas en el código, deberíamos usar una código modular de manera que las diferentes funcionalidades se implementen de forma independiente y luego
+se unan mediante algun tipo de llamada. De esta manera, el código no se hace inmanejable y los modulos que ya funcionan bien no se tienen que ver afectados por cambios en otros codigos. Entiendo que 
+de esta manera el proceso de modificación y mejora será más selectivo y menos invasivo, además que salvaremos el tema de las limitaciones de lineas de código que puedes generar de una vez. 

@@ -1,0 +1,226 @@
+function normalizarFechaISO_(valor) {
+  const s = String(valor || "").trim();
+  if (!s || s === "Fecha") return "";
+  const p = s.split(/[\/\.\-]/);
+  if (p.length !== 3) return s;
+  if (p[0].length === 4) {
+    return p[0] + "-" + ("0" + p[1]).slice(-2) + "-" + ("0" + p[2]).slice(-2);
+  }
+  return p[2] + "-" + ("0" + p[1]).slice(-2) + "-" + ("0" + p[0]).slice(-2);
+}
+
+function normalizarHoraMin_(valor) {
+  const s = String(valor || "").trim();
+  if (!s) return "";
+  const p = s.split(":");
+  if (p.length < 2) return s;
+  return ("0" + parseInt(p[0], 10)).slice(-2) + ":" + ("0" + parseInt(p[1], 10)).slice(-2);
+}
+
+function doGet(e) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  
+  // 1. OBTENER REGISTROS (CON SOPORTE DE HISTÓRICO SELECTIVO)
+  if (e.parameter.action === "get_registros") {
+    const sheet = ss.getSheetByName("datos_de_fichaje");
+    let data = sheet.getDataRange().getDisplayValues(); 
+    
+    if (e.parameter.incluirHistorico === "true") {
+      const sheetH = ss.getSheetByName("historico_de_fichaje");
+      if (sheetH && sheetH.getLastRow() > 1) {
+        const dataH = sheetH.getRange(2, 1, sheetH.getLastRow() - 1, sheetH.getLastColumn()).getDisplayValues();
+        data = data.concat(dataH);
+      }
+    }
+    return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  // 2. OBTENER CONFIGURACIÓN COMPLETA (CON ESTADO DE ACTIVIDAD)
+  const users = ss.getSheetByName("config_usuarios").getDataRange().getValues().slice(1)
+                .map(r => ({id: String(r[0]), nombre: r[1], activo: r[2] === "SÍ"}));
+                
+  const tasks = ss.getSheetByName("config_tareas").getDataRange().getValues().slice(1)
+                .map(r => ({id: String(r[0]), nombre: r[1], esDefault: r[2] === "SÍ", activo: r[3] === "SÍ"}));
+
+  return ContentService.createTextOutput(JSON.stringify({usuarios: users, tareas: tasks}))
+         .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const data = JSON.parse(e.postData.contents);
+  const sheetFichaje = ss.getSheetByName("datos_de_fichaje");
+  const sheetHistorico = ss.getSheetByName("historico_de_fichaje");
+  const hojasRegistros = sheetHistorico ? [sheetFichaje, sheetHistorico] : [sheetFichaje];
+  
+  if (data.tipoAccion === "fichaje") {
+    sheetFichaje.appendRow([
+      data.fecha, data.hora, data.usuarioNombre, data.accion, 
+      data.tareaNombre, data.latitud, data.longitud, data.observaciones,
+      data.usuarioId, data.tareaId
+    ]);
+  } 
+  
+  // BORRAR REGISTRO (BUSCA EN ACTIVO Y EN HISTÓRICO, CON COMPARACIÓN NORMALIZADA)
+  else if (data.tipoAccion === "borrar_registro") {
+    const fechaTargetISO = normalizarFechaISO_(data.fecha);
+    const hEntradaNorm = normalizarHoraMin_(data.horaEntrada);
+    const hSalidaNorm = normalizarHoraMin_(data.horaSalida);
+    const esBorradoIndividual = !hSalidaNorm;
+    const accionFiltro = data.accion ? String(data.accion) : "";
+
+    for (let h = 0; h < hojasRegistros.length; h++) {
+      const hoja = hojasRegistros[h];
+      if (!hoja || hoja.getLastRow() <= 1) continue;
+      const rows = hoja.getDataRange().getDisplayValues();
+      let borradoEnEstaHoja = false;
+
+      for (let i = rows.length - 1; i >= 1; i--) {
+        const mismaPersona = String(rows[i][8]) === String(data.usuarioId);
+        const mismaFecha = normalizarFechaISO_(rows[i][0]) === fechaTargetISO;
+        if (!mismaPersona || !mismaFecha) continue;
+
+        const horaFilaNorm = normalizarHoraMin_(rows[i][1]);
+        const coincideHora =
+          (hEntradaNorm && horaFilaNorm === hEntradaNorm) ||
+          (hSalidaNorm && horaFilaNorm === hSalidaNorm);
+        const coincideAccion = !esBorradoIndividual || !accionFiltro || String(rows[i][3]) === accionFiltro;
+
+        if (coincideHora && coincideAccion) {
+          hoja.deleteRow(i + 1);
+          borradoEnEstaHoja = true;
+          if (esBorradoIndividual) break;
+        }
+      }
+      if (borradoEnEstaHoja && esBorradoIndividual) break;
+    }
+  }
+
+  // EDITAR REGISTRO (ACTIVO E HISTÓRICO, SOPORTA CAMBIO DE FECHA, HORA, ACCIÓN, CENTRO Y OBSERVACIONES)
+  else if (data.tipoAccion === "editar_registro") {
+    const fechaTargetISO = normalizarFechaISO_(data.fecha);
+    const horaOrigNorm = normalizarHoraMin_(data.horaOriginal);
+    let encontrado = false;
+
+    for (let h = 0; h < hojasRegistros.length && !encontrado; h++) {
+      const hoja = hojasRegistros[h];
+      if (!hoja || hoja.getLastRow() <= 1) continue;
+      const rows = hoja.getDataRange().getDisplayValues();
+
+      for (let i = rows.length - 1; i >= 1; i--) {
+        if (String(rows[i][8]) === String(data.usuarioId) && 
+            normalizarFechaISO_(rows[i][0]) === fechaTargetISO &&
+            normalizarHoraMin_(rows[i][1]) === horaOrigNorm &&
+            String(rows[i][3]) === String(data.accionOriginal)) {
+          
+          if (data.nuevaFecha) {
+            hoja.getRange(i + 1, 1).setValue(data.nuevaFecha);
+          }
+          hoja.getRange(i + 1, 2).setValue(data.nuevaHora);
+          hoja.getRange(i + 1, 4).setValue(data.nuevaAccion);
+          hoja.getRange(i + 1, 5).setValue(data.nuevaTareaNombre);
+          if (data.nuevasObservaciones !== undefined && data.nuevasObservaciones !== null) {
+            hoja.getRange(i + 1, 8).setValue(data.nuevasObservaciones);
+          }
+          hoja.getRange(i + 1, 10).setValue(data.nuevaTareaId);
+          encontrado = true;
+          break;
+        }
+      }
+    }
+  }
+
+  else if (data.tipoAccion === "editar_config") {
+    const pestañaDestino = data.tipo === "config_usuario" ? "config_usuarios" : "config_tareas";
+    const sheetConfig = ss.getSheetByName(pestañaDestino);
+    const rows = sheetConfig.getDataRange().getValues();
+    
+    for (let i = 1; i < rows.length; i++) {
+      if (String(rows[i][0]) === String(data.id)) {
+        sheetConfig.getRange(i + 1, 2).setValue(data.nuevoNombre);
+        break;
+      }
+    }
+  }
+
+  else if (data.tipoAccion === "toggle_estado_config") {
+    const pestañaDestino = data.tipo === "config_usuario" ? "config_usuarios" : "config_tareas";
+    const colEstado = data.tipo === "config_usuario" ? 3 : 4; 
+    const sheetConfig = ss.getSheetByName(pestañaDestino);
+    const rows = sheetConfig.getDataRange().getValues();
+    
+    for (let i = 1; i < rows.length; i++) {
+      if (String(rows[i][0]) === String(data.id)) {
+        const estadoActual = rows[i][colEstado - 1];
+        const nuevoEstado = estadoActual === "SÍ" ? "NO" : "SÍ";
+        sheetConfig.getRange(i + 1, colEstado).setValue(nuevoEstado);
+        break;
+      }
+    }
+  }
+
+  else if (data.tipoAccion === "archivar_datos") {
+    let sheetH = ss.getSheetByName("historico_de_fichaje");
+    if (!sheetH) {
+      sheetH = ss.insertSheet("historico_de_fichaje");
+      sheetH.appendRow(["Fecha", "Hora", "Usuario", "Acción", "Centro/Tarea", "Latitud", "Longitud", "Observaciones", "usuario_id", "tarea_id"]);
+    }
+    
+    const rows = sheetFichaje.getDataRange().getDisplayValues();
+    if (rows.length > 1) {
+      const fechaCorteISO = data.fechaCorte; // Formato YYYY-MM-DD
+      const filasParaMantener = [rows[0]]; 
+      const filasParaArchivar = [];
+      
+      for (let i = 1; i < rows.length; i++) {
+        const fR = String(rows[i][0]).trim();
+        if (!fR || fR === "Fecha") continue;
+
+        const iso = normalizarFechaISO_(fR);
+
+        if (iso && iso <= fechaCorteISO) {
+          filasParaArchivar.push(rows[i]);
+        } else {
+          filasParaMantener.push(rows[i]);
+        }
+      }
+      
+      if (filasParaArchivar.length > 0) {
+        // 1. Añadir a histórico
+        sheetH.getRange(sheetH.getLastRow() + 1, 1, filasParaArchivar.length, rows[0].length).setValues(filasParaArchivar);
+        
+        // 2. Deduplicar histórico automáticamente para asegurar datos limpios
+        const rowsH = sheetH.getDataRange().getDisplayValues();
+        if (rowsH.length > 1) {
+          const unicosH = [rowsH[0]];
+          const keysH = new Set();
+          for (let j = 1; j < rowsH.length; j++) {
+            const key = rowsH[j][0] + '|' + rowsH[j][1] + '|' + rowsH[j][2] + '|' + rowsH[j][3];
+            if (!keysH.has(key)) {
+              keysH.add(key);
+              unicosH.push(rowsH[j]);
+            }
+          }
+          sheetH.clearContents();
+          sheetH.getRange(1, 1, unicosH.length, unicosH[0].length).setValues(unicosH);
+        }
+
+        // 3. Limpiar hoja activa y escribir únicamente las filas para mantener
+        sheetFichaje.clearContents();
+        sheetFichaje.getRange(1, 1, filasParaMantener.length, rows[0].length).setValues(filasParaMantener);
+        SpreadsheetApp.flush();
+      }
+    }
+  }
+  
+  else if (data.tipoAccion === "config_usuario") {
+    const id = "U-" + Date.now();
+    ss.getSheetByName("config_usuarios").appendRow([id, data.nombre, "SÍ"]);
+  } 
+  else if (data.tipoAccion === "config_tarea") {
+    const id = "T-" + Date.now();
+    ss.getSheetByName("config_tareas").appendRow([id, data.nombre, data.esDefault, "SÍ"]);
+  }
+  
+  return ContentService.createTextOutput("Éxito").setMimeType(ContentService.MimeType.TEXT);
+}
